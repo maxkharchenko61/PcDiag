@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- WinForms-анализатор .NET 10: свойства кастомных контролов
+         (NeonButton.Accent/Filled/BackFill/CornerRadius) не сериализуются в дизайнере -->
+    <NoWarn>$(NoWarn);WFO1000</NoWarn>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <RootNamespace>PcDiag</RootNamespace>
+    <AssemblyName>PcDiag</AssemblyName>
+
+    <!-- Финальный автономный релиз: один .exe без установленного .NET.
+         IncludeNativeLibrariesForSelfExtract обязателен для WinForms и
+         нативных компонентов LibreHardwareMonitor, которые распаковываются
+         во временную папку при запуске. -->
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Тёмная WinForms-тема (форк RobinPerris DarkUI) -->
+    <PackageReference Include="DarkUI.Refit" Version="2.0.1" />
+    <!-- WMI: железо, драйверы, PnP-устройства -->
+    <PackageReference Include="System.Management" Version="9.0.0" />
+    <!-- Датчики температуры CPU/GPU (LHM требует System.Management ≥ 9) -->
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.4" />
+  </ItemGroup>
+
+</Project>
