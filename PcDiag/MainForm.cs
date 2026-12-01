@@ -69,6 +69,9 @@ public partial class MainForm : DarkForm
     // иначе HTCAPTION в шапке превратит клик по ним в перетаскивание.
     private readonly List<Control> _captionButtons = new();
 
+    // Кнопка разворота: глиф переключается между квадратом и «восстановлением».
+    private readonly NeonButton _maximizeButton = new();
+
     // Невидимые полосы по периметру: дочерние панели закрывают края формы,
     // поэтому именно они передают WM_NCHITTEST в логику ресайза.
     private readonly List<ResizeStrip> _resizeStrips = new();
@@ -215,6 +218,7 @@ public partial class MainForm : DarkForm
     private const int WM_NCUAHDRAWFRAME   = 0x00AF; // themed-отрисовка рамки
     private const int WM_MOUSEWHEEL       = 0x020A; // колесо мыши
     private const int WM_NCLBUTTONDOWN    = 0x00A1; // старт системного ресайза
+    private const int WM_NCLBUTTONDBLCLK  = 0x00A3; // двойной клик по шапке
 
     // Коды WM_NCHITTEST: зоны, за которые окно можно растягивать,
     // и системная зона заголовка для перетаскивания.
@@ -236,18 +240,15 @@ public partial class MainForm : DarkForm
     private const int WS_THICKFRAME = 0x00040000; // стандартная рамка ресайза
 
     /// <summary>
-    /// Композитная отрисовка: все дочерние окна собираются в один
-    /// offscreen-буфер и выводятся одним кадром. Без неё при растягивании
-    /// окна видно, как карточки, свечение и колесо перерисовываются
-    /// по очереди (мерцание и «дрожание» краёв).
-    /// </summary>
-    private const int WS_EX_COMPOSITED = 0x02000000;
-
-    /// <summary>
     /// Окно без системной шапки, но с рамкой ресайза. WS_THICKFRAME
     /// возвращён намеренно: без него Windows не запускает изменение
     /// размера по HT-кодам. WS_CAPTION при этом вырезан, а
     /// WM_NCCALCSIZE обнуляет non-client area — белая рамка не рисуется.
+    ///
+    /// WS_EX_COMPOSITED здесь намеренно НЕ включается: на части связок
+    /// GPU/разрешений он блокировал перерисовку правой и нижней области
+    /// при развороте на весь экран. Плавность даёт DoubleBuffered у формы
+    /// и карточек.
     /// </summary>
     protected override CreateParams CreateParams
     {
@@ -257,10 +258,6 @@ public partial class MainForm : DarkForm
 
             cp.Style &= ~WS_CAPTION;
             cp.Style |=  WS_THICKFRAME;
-
-            // Один буфер на всё окно: карточки со свечением не мерцают
-            // при перетаскивании границы.
-            cp.ExStyle |= WS_EX_COMPOSITED;
 
             return cp;
         }
@@ -287,6 +284,14 @@ public partial class MainForm : DarkForm
                 }
                 break;
             }
+
+            // Двойной клик по кастомной шапке — Maximize / Restore.
+            // HTCAPTION забирает мышь у дочерних панелей, поэтому событие
+            // приходит на уровне non-client, а не как DoubleClick контрола.
+            case WM_NCLBUTTONDBLCLK when HitTestChrome(m.LParam) == HTCAPTION:
+                ToggleMaximize();
+                m.Result = IntPtr.Zero;
+                return;
 
             // Колесо мыши: крутим список, даже если фокус на другом контроле.
             // WinForms шлёт WM_MOUSEWHEEL окну с фокусом, а нам нужно, чтобы
@@ -569,6 +574,85 @@ public partial class MainForm : DarkForm
         }
     }
 
+    /// <summary>
+    /// Принудительная раскладка и перерисовка при изменении клиентской
+    /// области. Без этого безрамочное окно после Maximize на части
+    /// конфигураций GPU/разрешений не перерисовывало правую и нижнюю
+    /// части: карточки и кнопки появлялись только после наведения курсора.
+    /// </summary>
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+
+        // Во время конструктора базового DarkForm поля ещё не созданы.
+        if (!IsHandleCreated || _resizeStrips is null || _maximizeButton is null)
+            return;
+
+        LayoutResizeStrips();
+
+        // Во время интерактивного перетаскивания раскладку не трогаем:
+        // её один раз выполнит OnResizeEnd, иначе окно «плывёт».
+        if (_resizing) return;
+
+        // В свёрнутом состоянии клиентская область нулевая — нечего считать.
+        if (WindowState == FormWindowState.Minimized) return;
+
+        // Контейнеры должны получить новый ClientSize до расчёта ширин
+        // карточек: _listClip растянут Dock = Fill.
+        PerformLayout();
+
+        SyncMaximizeButton();
+
+        // Ширины карточек, позиция списка и кастомного скроллбара.
+        ResizeCards();
+        ClampScroll();
+        SyncWheelBar();
+
+        // Принудительная перерисовка всего дерева: ни одна карточка и ни
+        // одна кнопка не должны оставаться невидимыми до наведения мыши.
+        PerformLayout();
+        Invalidate(true);
+        Update();
+    }
+
+    /// <summary>
+    /// Синхронизирует глиф и подпись кнопки разворота с состоянием окна:
+    /// обычный режим — квадрат, Maximized — два квадратика восстановления.
+    /// </summary>
+    private void SyncMaximizeButton()
+    {
+        bool maximized = WindowState == FormWindowState.Maximized;
+
+        _maximizeButton.Glyph = maximized
+            ? ButtonGlyph.Restore
+            : ButtonGlyph.Maximize;
+
+        _maximizeButton.AccessibleName = maximized
+            ? "Восстановить"
+            : "Развернуть";
+    }
+
+    /// <summary>
+    /// Переключает окно между обычным размером и полным экраном.
+    /// MaximizedBounds ограничивает разворот рабочей областью монитора,
+    /// поэтому безрамочное окно не перекрывает панель задач Windows
+    /// и не выходит за края экрана.
+    /// </summary>
+    private void ToggleMaximize()
+    {
+        if (WindowState == FormWindowState.Maximized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+        else
+        {
+            MaximizedBounds = Screen.FromHandle(Handle).WorkingArea;
+            WindowState = FormWindowState.Maximized;
+        }
+
+        SyncMaximizeButton();
+    }
+
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
@@ -590,6 +674,7 @@ public partial class MainForm : DarkForm
         else if (state != _lastState && state != FormWindowState.Minimized)
             ApplyRoundedCorners();   // maximize / restore меняет контур окна
 
+        SyncMaximizeButton();
         _lastState = state;
     }
 
@@ -704,13 +789,14 @@ public partial class MainForm : DarkForm
         var grid = new TableLayoutPanel
         {
             Dock        = DockStyle.Fill,
-            ColumnCount = 3,
+            ColumnCount = 4,
             RowCount    = 1,
             BackColor   = Ui.HeaderBar,
             Margin      = new Padding(0),
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));  // бренд
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 42f));  // свернуть
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 42f));  // развернуть
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 42f));  // закрыть
 
         var brand = new DarkLabel
@@ -739,6 +825,19 @@ public partial class MainForm : DarkForm
         };
         minimize.Click += (_, _) => WindowState = FormWindowState.Minimized;
 
+        // Разворот/восстановление — та же кнопка, что «свернуть» и «закрыть»:
+        // размер 34×28, радиус 8, матовый фон и акцентный hover.
+        _maximizeButton.Text           = "";
+        _maximizeButton.Glyph          = ButtonGlyph.Maximize;
+        _maximizeButton.AccessibleName = "Развернуть";
+        _maximizeButton.Accent         = Theme.AccentViolet;
+        _maximizeButton.BackFill       = Ui.HeaderBar;
+        _maximizeButton.CornerRadius   = 8;
+        _maximizeButton.Size           = new Size(34, 28);
+        _maximizeButton.Anchor         = AnchorStyles.Right;
+        _maximizeButton.Margin         = new Padding(0, 0, 2, 0);
+        _maximizeButton.Click         += (_, _) => ToggleMaximize();
+
         var close = new NeonButton
         {
             Text           = "",              // иконка рисуется вектором в OnPaint
@@ -754,11 +853,13 @@ public partial class MainForm : DarkForm
         close.Click += (_, _) => Close();
 
         _captionButtons.Add(minimize);
+        _captionButtons.Add(_maximizeButton);
         _captionButtons.Add(close);
 
-        grid.Controls.Add(brand,    0, 0);
-        grid.Controls.Add(minimize, 1, 0);
-        grid.Controls.Add(close,    2, 0);
+        grid.Controls.Add(brand,           0, 0);
+        grid.Controls.Add(minimize,        1, 0);
+        grid.Controls.Add(_maximizeButton, 2, 0);
+        grid.Controls.Add(close,           3, 0);
 
         // Перетаскивание окна за шапку
         MouseEventHandler drag = (_, e) =>
@@ -768,6 +869,14 @@ public partial class MainForm : DarkForm
         bar.MouseDown    += drag;
         grid.MouseDown   += drag;
         brand.MouseDown  += drag;
+
+        // Двойной клик по шапке разворачивает и восстанавливает окно.
+        // WndProc дополнительно обрабатывает WM_NCLBUTTONDBLCLK: HTCAPTION
+        // обычно забирает мышь у дочерних панелей до события DoubleClick.
+        EventHandler toggleMax = (_, _) => ToggleMaximize();
+        bar.DoubleClick   += toggleMax;
+        grid.DoubleClick  += toggleMax;
+        brand.DoubleClick += toggleMax;
 
         bar.Controls.Add(grid);
         return bar;

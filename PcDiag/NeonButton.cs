@@ -8,6 +8,8 @@ public enum ButtonGlyph
 {
     None,
     Minimize,
+    Maximize,
+    Restore,
     Close
 }
 
@@ -256,8 +258,9 @@ public class NeonButton : Control
         if (Glyph == ButtonGlyph.None)
             return;
 
-        // 5. Векторные иконки окна: минус и крестик по центру кнопки.
-        //    Цвет тот же, что у надписи, — иконка «загорается» вместе с ней.
+        // 5. Векторные иконки окна: минус, квадрат разворота, два квадрата
+        //    восстановления и крестик по центру кнопки. Цвет тот же, что у
+        //    надписи, — иконка «загорается» вместе с ней.
         Color iconColor = text;
         float cx = Width / 2f;
         float cy = Height / 2f;
@@ -271,6 +274,39 @@ public class NeonButton : Control
         if (Glyph == ButtonGlyph.Minimize)
         {
             g.DrawLine(iconPen, cx - 5f, cy, cx + 5f, cy);
+        }
+        else if (Glyph == ButtonGlyph.Maximize)
+        {
+            // Аккуратный квадратик разворота: чуть меньше кнопки,
+            // с антиалиасингом и круглыми концами пера.
+            const float side = 9f;
+            g.DrawRectangle(iconPen,
+                cx - side / 2f, cy - side / 2f, side, side);
+        }
+        else if (Glyph == ButtonGlyph.Restore)
+        {
+            // Два перекрывающихся квадратика: задний смещён вправо-вверх,
+            // передний — влево-вниз. Смещение делится пополам, поэтому
+            // общий bounding box иконки остаётся по центру кнопки.
+            const float side = 7.6f;
+            const float offset = 2.3f;
+
+            var back = new RectangleF(
+                cx - side / 2f + offset / 2f,
+                cy - side / 2f - offset / 2f,
+                side, side);
+
+            g.DrawRectangle(iconPen, back.X, back.Y, back.Width, back.Height);
+
+            var front = new RectangleF(
+                cx - side / 2f - offset / 2f,
+                cy - side / 2f + offset / 2f,
+                side, side);
+
+            using (var erase = new SolidBrush(fill))
+                g.FillRectangle(erase, front.X, front.Y, front.Width, front.Height);
+
+            g.DrawRectangle(iconPen, front.X, front.Y, front.Width, front.Height);
         }
         else
         {
